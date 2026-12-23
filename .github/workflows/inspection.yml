@@ -1,0 +1,77 @@
+name: Read-only inspection
+run-name: Read-only inspection
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Opaque request identifier
+        required: true
+        type: string
+permissions: {}
+jobs:
+  preflight:
+    name: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    steps:
+      - name: Bind request
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          BROKER_ORIGIN: ${{ vars.BROKER_ORIGIN }}
+          OIDC_AUDIENCE: ${{ vars.OIDC_AUDIENCE }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          try {
+            const origin = new URL(process.env.BROKER_ORIGIN);
+            if (origin.protocol !== 'https:' || origin.origin + '/' !== origin.href ||
+                origin.username || origin.password ||
+                !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(process.env.REQUEST_ID || '')) throw 0;
+            const oidc = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            oidc.searchParams.set('audience', process.env.OIDC_AUDIENCE);
+            const identity = await fetch(oidc, {headers: {Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`}, redirect: 'error', signal: AbortSignal.timeout(10000)});
+            if (!identity.ok) throw 0;
+            const {value} = await identity.json();
+            if (typeof value !== 'string') throw 0;
+            const response = await fetch(new URL('/v1/requests', origin), {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60000), headers: {Authorization: `Bearer ${value}`, 'Content-Type': 'application/json'}, body: JSON.stringify({request_id: process.env.REQUEST_ID, phase: 'preflight'})});
+            if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw 0;
+            const result = await response.json();
+            if (result.accepted !== true) throw 0;
+          } catch { console.error('Request denied'); process.exitCode = 1; }
+          NODE
+  inspect:
+    name: inspect
+    needs: preflight
+    environment: production-inspection
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    steps:
+      - name: Claim approved read-only inspection
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          BROKER_ORIGIN: ${{ vars.BROKER_ORIGIN }}
+          OIDC_AUDIENCE: ${{ vars.OIDC_AUDIENCE }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          try {
+            const origin = new URL(process.env.BROKER_ORIGIN);
+            if (origin.protocol !== 'https:' || origin.origin + '/' !== origin.href ||
+                origin.username || origin.password ||
+                !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(process.env.REQUEST_ID || '')) throw 0;
+            const oidc = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            oidc.searchParams.set('audience', process.env.OIDC_AUDIENCE);
+            const identity = await fetch(oidc, {headers: {Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`}, redirect: 'error', signal: AbortSignal.timeout(10000)});
+            if (!identity.ok) throw 0;
+            const {value} = await identity.json();
+            if (typeof value !== 'string') throw 0;
+            const response = await fetch(new URL('/v1/requests', origin), {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60000), headers: {Authorization: `Bearer ${value}`, 'Content-Type': 'application/json'}, body: JSON.stringify({request_id: process.env.REQUEST_ID, phase: 'inspect'})});
+            if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw 0;
+            const result = await response.json();
+            if (result.accepted !== true) throw 0;
+          } catch { console.error('Request denied'); process.exitCode = 1; }
+          NODE
